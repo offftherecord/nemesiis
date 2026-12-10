@@ -39,10 +39,12 @@ with a minimal payload that only sets a response header (`X-Marker`) to a random
 per-scan value, and matches a `200` response that echoes that marker back. A match
 means injected .NET code ran; no files are read and no commands are executed.
 
-The template fans out across 51 WinSxS component directories covering x86, amd64 and
-arm64 builds of .NET Framework 4.x and 2.0/3.5 across Windows 8 through Server 2025,
-stopping at the first match (the target only has the directory for its installed
-build).
+The template fans out across 103 WinSxS component paths covering x86, amd64 and
+arm64 builds of .NET Framework 4.x and 2.0/3.5 across Windows 7/Server 2008 R2
+through Server 2025, stopping at the first match (the target only has the path for
+its installed build). Each entry carries its own stock page — usually
+`default.aspx`, but `error.aspx` on some recent builds and `WebFeed.aspx` /
+`Default.aspx` on the RD Web (tsportal) components.
 
 ```bash
 # single host
@@ -86,7 +88,7 @@ path the chain depends on — and tries each WinSxS directory until one responds
 | --- | --- |
 | `--marker VALUE` | Marker header value used to confirm a hit (default `NEMESIISpoc1`). |
 | `--max-segment N` | Refuse a payload longer than N bytes (IIS default 260). |
-| `--dir NAME` | Try only one named WinSxS directory instead of all 51. |
+| `--dir NAME` | Try only one named WinSxS target (`<dir>/<page>`) instead of all 103. |
 | `--proxy URL` | Route through an HTTP proxy, e.g. Burp at `http://127.0.0.1:8080`. |
 | `--insecure` | Skip TLS verification (implied by `--proxy`). |
 | `--timeout SEC` | Socket timeout (default 10). |
